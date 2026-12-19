@@ -345,8 +345,8 @@ pub const VirtualMachine = struct {
             .allocator = allocator,
             .arena = std.heap.ArenaAllocator.init(allocator),
             .schema = schema,
-            .cursors = @as([32]?Cursor, @splat(null)),
-            .aggStates = @as([16]AggState, @splat(.{})),
+            .cursors = @splat(null),
+            .aggStates = @splat(.{}),
             .changes = 0,
         };
     }

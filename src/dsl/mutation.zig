@@ -19,7 +19,6 @@
 //! builder and result. Errors: engine errors from execution; overflow
 //! panics like every other builder limit path.
 
-const reflectionCompat = @import("../compat.zig");
 const std = @import("std");
 const dslExpr = @import("expr.zig");
 const Expr = dslExpr.Expr;
@@ -59,8 +58,8 @@ pub fn rootScopeName(comptime Columns: type) []const u8 {
     if (Columns == void) return "";
     const info = @typeInfo(Columns);
     if (info != .@"struct") return "";
-    for (reflectionCompat.fields(info.@"struct")) |field| {
-        if (@hasDecl(field.type, "dslTable")) return field.type.dslTable;
+    for (info.@"struct".field_types) |FieldType| {
+        if (@hasDecl(FieldType, "dslTable")) return FieldType.dslTable;
     }
     return "";
 }
@@ -77,9 +76,9 @@ pub fn allMatchesRoot(comptime Columns: type, comptime Marker: type) bool {
 /// The marker carries its own columns descriptor, so the qualifier is
 /// always the side the marker was built from (table name or alias).
 pub fn appendMarkerColumns(projections: []Projection, count: *usize, comptime Marker: type) void {
-    inline for (reflectionCompat.fields(@typeInfo(Marker.Columns).@"struct")) |field| {
+    inline for (@typeInfo(Marker.Columns).@"struct".field_types) |FieldType| {
         if (count.* >= projections.len) @panic("too many DSL projections");
-        projections[count.*] = toProjection(field.type{});
+        projections[count.*] = toProjection(FieldType{});
         count.* += 1;
     }
 }
@@ -99,8 +98,8 @@ pub fn checkDynAssignScope(item: anytype, table: []const u8, tableAlias: ?[]cons
 /// (`Columns == void`) stay unchecked by design.
 pub fn checkDynAssignColumn(comptime Columns: type, name: []const u8) !void {
     if (Columns == void) return;
-    inline for (reflectionCompat.fields(@typeInfo(Columns).@"struct")) |field| {
-        if (std.mem.eql(u8, field.type.dslName, name)) return;
+    inline for (@typeInfo(Columns).@"struct".field_types) |FieldType| {
+        if (std.mem.eql(u8, FieldType.dslName, name)) return;
     }
     return error.UnknownColumn;
 }
@@ -118,8 +117,8 @@ pub fn checkDuplicateName(names: []const []const u8, dest: []const u8) !void {
 /// prune a trailing `@compileError` during analysis.
 pub fn hasAssignColumn(comptime Col: type, comptime Columns: type) bool {
     if (Columns == void) return true;
-    inline for (reflectionCompat.fields(@typeInfo(Columns).@"struct")) |field| {
-        if (std.mem.eql(u8, field.type.dslName, Col.dslName)) return true;
+    inline for (@typeInfo(Columns).@"struct".field_types) |FieldType| {
+        if (std.mem.eql(u8, FieldType.dslName, Col.dslName)) return true;
     }
     return false;
 }
@@ -130,12 +129,12 @@ pub fn hasAssignColumn(comptime Col: type, comptime Columns: type) bool {
 /// runtime `checkDuplicateName`/inline sweeps at each use site instead.
 /// Callers gate explicitly.
 pub fn hasDuplicateAssign(comptime Tuple: type, comptime index: usize) bool {
-    const fields = reflectionCompat.fields(@typeInfo(Tuple).@"struct");
-    const needleT = fields[index].type;
+    const fieldTypes = @typeInfo(Tuple).@"struct".field_types;
+    const needleT = fieldTypes[index];
     if (comptime !columnMod.isAssignValue(needleT)) return false;
     const needle = needleT.assignColumn.dslName;
     inline for (0..index) |prev| {
-        const candT = fields[prev].type;
+        const candT = fieldTypes[prev];
         if (comptime !columnMod.isAssignValue(candT)) continue;
         if (std.mem.eql(u8, candT.assignColumn.dslName, needle)) return true;
     }
@@ -266,9 +265,9 @@ pub fn isAssignItem(comptime T: type) bool {
 pub fn isAssignList(comptime T: type) bool {
     const info = @typeInfo(T);
     if (info != .@"struct" or !info.@"struct".is_tuple) return false;
-    if (reflectionCompat.fields(info.@"struct").len == 0) return false;
-    inline for (reflectionCompat.fields(info.@"struct")) |field| {
-        if (!isAssignItem(field.type)) return false;
+    if (info.@"struct".field_names.len == 0) return false;
+    inline for (info.@"struct".field_types) |FieldType| {
+        if (!isAssignItem(FieldType)) return false;
     }
     return true;
 }
@@ -496,24 +495,25 @@ pub fn UpsertBuilder(comptime Row: type, comptime Columns: type) type {
                 return;
             }
             if (isTyped) {
-                inline for (reflectionCompat.fields(@typeInfo(RowType).@"struct")) |field| {
-                    if (!@hasField(Row, field.name)) @compileError("DSL row contains an unknown table column");
+                inline for (@typeInfo(RowType).@"struct".field_names) |fieldName| {
+                    if (!@hasField(Row, fieldName)) @compileError("DSL row contains an unknown table column");
                 }
             }
             self.setCount = 0;
             if (Columns == void) {
-                inline for (reflectionCompat.fields(@typeInfo(RowType).@"struct")) |field| {
-                    if (comptime isExplicitDefault(@TypeOf(@field(assignments, field.name)))) continue;
+                inline for (@typeInfo(RowType).@"struct".field_names) |fieldName| {
+                    if (comptime isExplicitDefault(@TypeOf(@field(assignments, fieldName)))) continue;
                     if (self.setCount >= self.sets.len) return error.InvalidSql;
-                    self.sets[self.setCount] = .{ .name = field.name, .value = upsertValueOf(@field(assignments, field.name)) };
+                    self.sets[self.setCount] = .{ .name = fieldName, .value = upsertValueOf(@field(assignments, fieldName)) };
                     self.setCount += 1;
                 }
             } else {
-                inline for (reflectionCompat.fields(@typeInfo(Columns).@"struct")) |colField| {
-                    if (@hasField(RowType, colField.name)) {
-                        if (comptime isExplicitDefault(@TypeOf(@field(assignments, colField.name)))) continue;
+                const colInfo = @typeInfo(Columns).@"struct";
+                inline for (colInfo.field_names, colInfo.field_types) |colFieldName, ColFieldType| {
+                    if (@hasField(RowType, colFieldName)) {
+                        if (comptime isExplicitDefault(@TypeOf(@field(assignments, colFieldName)))) continue;
                         if (self.setCount >= self.sets.len) return error.InvalidSql;
-                        self.sets[self.setCount] = .{ .name = colField.type.dslName, .value = upsertValueOf(@field(assignments, colField.name)) };
+                        self.sets[self.setCount] = .{ .name = ColFieldType.dslName, .value = upsertValueOf(@field(assignments, colFieldName)) };
                         self.setCount += 1;
                     }
                 }
@@ -531,19 +531,19 @@ pub fn UpsertBuilder(comptime Row: type, comptime Columns: type) type {
             const RowType = @TypeOf(row);
             if (@typeInfo(RowType) != .@"struct") @compileError("DSL row must be a struct");
             if (isTyped) {
-                inline for (reflectionCompat.fields(@typeInfo(RowType).@"struct")) |field| {
-                    if (!@hasField(Row, field.name)) @compileError("DSL row contains an unknown table column");
+                inline for (@typeInfo(RowType).@"struct".field_names) |fieldName| {
+                    if (!@hasField(Row, fieldName)) @compileError("DSL row contains an unknown table column");
                 }
             }
             if (Columns == void) {
-                const fields = reflectionCompat.fields(@typeInfo(RowType).@"struct");
-                var names: [fields.len][]const u8 = undefined;
-                var vals: [fields.len]dslExpr.SetValue = undefined;
+                const fieldNames = @typeInfo(RowType).@"struct".field_names;
+                var names: [fieldNames.len][]const u8 = undefined;
+                var vals: [fieldNames.len]dslExpr.SetValue = undefined;
                 var count: usize = 0;
-                inline for (fields) |field| {
-                    if (comptime isExplicitDefault(@TypeOf(@field(row, field.name)))) continue;
-                    names[count] = field.name;
-                    vals[count] = .{ .literal = insertFieldOf(@field(row, field.name)) };
+                inline for (fieldNames) |fieldName| {
+                    if (comptime isExplicitDefault(@TypeOf(@field(row, fieldName)))) continue;
+                    names[count] = fieldName;
+                    vals[count] = .{ .literal = insertFieldOf(@field(row, fieldName)) };
                     count += 1;
                 }
                 if (count == 0) return error.InvalidSql;
@@ -557,15 +557,15 @@ pub fn UpsertBuilder(comptime Row: type, comptime Columns: type) type {
                 defer built.deinit();
                 return self.executeFn(self.connection, &built.stmt, &.{}, false);
             } else {
-                const colFields = reflectionCompat.fields(@typeInfo(Columns).@"struct");
-                var names: [colFields.len][]const u8 = undefined;
-                var vals: [colFields.len]dslExpr.SetValue = undefined;
+                const colInfo = @typeInfo(Columns).@"struct";
+                var names: [colInfo.field_names.len][]const u8 = undefined;
+                var vals: [colInfo.field_names.len]dslExpr.SetValue = undefined;
                 var count: usize = 0;
-                inline for (colFields) |colField| {
-                    if (@hasField(RowType, colField.name)) {
-                        if (comptime isExplicitDefault(@TypeOf(@field(row, colField.name)))) continue;
-                        names[count] = colField.type.dslName;
-                        vals[count] = .{ .literal = insertFieldOf(@field(row, colField.name)) };
+                inline for (colInfo.field_names, colInfo.field_types) |colFieldName, ColFieldType| {
+                    if (@hasField(RowType, colFieldName)) {
+                        if (comptime isExplicitDefault(@TypeOf(@field(row, colFieldName)))) continue;
+                        names[count] = ColFieldType.dslName;
+                        vals[count] = .{ .literal = insertFieldOf(@field(row, colFieldName)) };
                         count += 1;
                     }
                 }
