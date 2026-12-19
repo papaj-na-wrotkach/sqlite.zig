@@ -99,10 +99,10 @@ pub fn isScopedList(comptime T: type, comptime Row: type) bool {
     if (info == .array) return isScopedItem(info.array.child, Row);
     if (info == .pointer and info.pointer.size == .slice) return isScopedItem(info.pointer.child, Row);
     if (info == .@"struct" and info.@"struct".is_tuple) {
-        const fields = info.@"struct".fields;
-        if (fields.len == 0) return false;
-        inline for (fields) |field| {
-            if (!isScopedItem(field.type, Row)) return false;
+        const fieldTypes = info.@"struct".field_types;
+        if (fieldTypes.len == 0) return false;
+        inline for (fieldTypes) |FieldType| {
+            if (!isScopedItem(FieldType, Row)) return false;
         }
         return true;
     }
@@ -113,8 +113,9 @@ pub fn isScopedList(comptime T: type, comptime Row: type) bool {
 /// columns descriptor struct). Usable at runtime for slice inputs; returns
 /// null when the field is unknown.
 pub fn sqlNameOf(comptime Columns: type, zigName: []const u8) ?[]const u8 {
-    inline for (@typeInfo(Columns).@"struct".fields) |field| {
-        if (std.mem.eql(u8, field.name, zigName)) return field.type.dslName;
+    const info = @typeInfo(Columns).@"struct";
+    inline for (info.field_names, info.field_types) |fieldName, FieldType| {
+        if (std.mem.eql(u8, fieldName, zigName)) return FieldType.dslName;
     }
     return null;
 }

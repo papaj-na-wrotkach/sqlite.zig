@@ -180,8 +180,8 @@ fn referencesWantScope(comptime S: type, comptime T: type) bool {
     const info = @typeInfo(T);
     if (info == .pointer and info.pointer.size == .one) return referencesWantScope(S, info.pointer.child);
     if (info == .@"struct" and info.@"struct".is_tuple) {
-        inline for (info.@"struct".fields) |field| {
-            if (comptime scopeMod.isScopedItem(field.type, S.Row)) return true;
+        inline for (info.@"struct".field_types) |FieldType| {
+            if (comptime scopeMod.isScopedItem(FieldType, S.Row)) return true;
         }
     }
     return false;
@@ -554,7 +554,7 @@ pub fn validateKeys(table: *const schemaMod.Table, expected: *const ExpectedKeys
             if (col.unique) actualSingleCount += 1;
         }
         if (actualSingleCount != expected.uniqueSingleCount) return error.SchemaMismatch;
-        var matched: [8]bool = .{false} ** 8;
+        var matched: [8]bool = @splat(false);
         var actualGroupCount: usize = 0;
         for (table.constraints) |*c| {
             if (c.kind != .unique) continue;
@@ -572,7 +572,7 @@ pub fn validateKeys(table: *const schemaMod.Table, expected: *const ExpectedKeys
         if (actualGroupCount != expected.uniqueGroupCount) return error.SchemaMismatch;
     }
     if (expected.hasFks) {
-        var matched: [8]bool = .{false} ** 8;
+        var matched: [8]bool = @splat(false);
         var actualCount: usize = 0;
         for (table.columns) |*col| {
             if (col.foreignTable == null) continue;
@@ -756,13 +756,14 @@ test "zig type mapping documents the storage contract" {
     try std.testing.expectEqualStrings("TEXT", dslTypeName([]const u8));
     try std.testing.expectEqualStrings("TEXT", dslTypeName([]u8));
     const S = struct { n: i64 = 7, t: []const u8 = "hi", f: f64 = 1.5, o: ?i64 = null, b: bool = true };
-    inline for (@typeInfo(S).@"struct".fields) |field| {
-        const got = zigDefault(field.type, field.default_value_ptr);
-        if (std.mem.eql(u8, field.name, "n")) try std.testing.expect(got.?.integer == 7);
-        if (std.mem.eql(u8, field.name, "t")) try std.testing.expectEqualStrings("hi", got.?.text);
-        if (std.mem.eql(u8, field.name, "f")) try std.testing.expect(got.?.real == 1.5);
-        if (std.mem.eql(u8, field.name, "o")) try std.testing.expect(got == null);
-        if (std.mem.eql(u8, field.name, "b")) try std.testing.expect(got.?.integer == 1);
+    const info = @typeInfo(S).@"struct";
+    inline for (info.field_types, info.field_names, info.field_attrs) |FieldType, fieldName, fieldAttr| {
+        const got = zigDefault(FieldType, fieldAttr.default_value_ptr);
+        if (std.mem.eql(u8, fieldName, "n")) try std.testing.expect(got.?.integer == 7);
+        if (std.mem.eql(u8, fieldName, "t")) try std.testing.expectEqualStrings("hi", got.?.text);
+        if (std.mem.eql(u8, fieldName, "f")) try std.testing.expect(got.?.real == 1.5);
+        if (std.mem.eql(u8, fieldName, "o")) try std.testing.expect(got == null);
+        if (std.mem.eql(u8, fieldName, "b")) try std.testing.expect(got.?.integer == 1);
     }
 }
 

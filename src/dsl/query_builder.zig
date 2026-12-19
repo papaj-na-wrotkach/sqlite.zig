@@ -58,8 +58,8 @@ fn tupleHasForeignAll(comptime Columns: type, comptime T: type) bool {
     if (info == .array) return tupleHasForeignAll(Columns, info.array.child);
     if (comptime tableMod.isAllProjectionType(T)) return !mutationMod.allMatchesRoot(Columns, T);
     if (info == .@"struct" and info.@"struct".is_tuple) {
-        inline for (info.@"struct".fields) |field| {
-            if (comptime tupleHasForeignAll(Columns, field.type)) return true;
+        inline for (info.@"struct".field_types) |FieldType| {
+            if (comptime tupleHasForeignAll(Columns, FieldType)) return true;
         }
     }
     return false;
@@ -81,8 +81,9 @@ fn toOrder(item: anytype) Order {
 }
 
 fn destSqlFor(comptime Columns: type, want: []const u8) ?[]const u8 {
-    inline for (@typeInfo(Columns).@"struct".fields) |colField| {
-        if (std.mem.eql(u8, colField.name, want)) return colField.type.dslName;
+    const colInfo = @typeInfo(Columns).@"struct";
+    inline for (colInfo.field_names, colInfo.field_types) |colFieldName, ColFieldType| {
+        if (std.mem.eql(u8, colFieldName, want)) return ColFieldType.dslName;
     }
     return null;
 }
@@ -125,8 +126,8 @@ fn containsAllMarker(comptime T: type) bool {
     if (info == .pointer) return containsAllMarker(info.pointer.child);
     if (info == .array) return containsAllMarker(info.array.child);
     if (info == .@"struct" and info.@"struct".is_tuple) {
-        inline for (info.@"struct".fields) |field| {
-            if (containsAllMarker(field.type)) return true;
+        inline for (info.@"struct".field_types) |FieldType| {
+            if (containsAllMarker(FieldType)) return true;
         }
     }
     return false;
@@ -1087,8 +1088,8 @@ pub fn Builder(comptime Row: type, comptime Columns: type, comptime mapped: bool
         fn validateRow(comptime RowType: type) void {
             if (@typeInfo(RowType) != .@"struct") @compileError("DSL row must be a struct");
             if (isTyped) {
-                inline for (@typeInfo(RowType).@"struct".fields) |field| {
-                    if (!@hasField(Row, field.name)) @compileError("DSL row contains an unknown table column");
+                inline for (@typeInfo(RowType).@"struct".field_names) |fieldName| {
+                    if (!@hasField(Row, fieldName)) @compileError("DSL row contains an unknown table column");
                 }
             }
         }
@@ -1124,21 +1125,21 @@ pub fn Builder(comptime Row: type, comptime Columns: type, comptime mapped: bool
         pub fn insertFrom(self: Self, io: std.Io, source: anytype, mapping: anytype) !Result {
             const MappingType = @TypeOf(mapping);
             if (@typeInfo(MappingType) != .@"struct") @compileError("insertFrom mapping must be a struct of destination-field = source-column pairs");
-            const mapFields = @typeInfo(MappingType).@"struct".fields;
-            if (mapFields.len == 0) @compileError("insertFrom mapping must name at least one column");
+            const mapFieldNames = @typeInfo(MappingType).@"struct".field_names;
+            if (mapFieldNames.len == 0) @compileError("insertFrom mapping must name at least one column");
             const SourceT = @TypeOf(source);
             const isDynamicSource = SourceT != type and @typeInfo(SourceT) == .@"struct" and @hasDecl(SourceT, "isDynamicTable");
             if (comptime !isDynamicSource and !@import("table.zig").isTableValue(SourceT)) @compileError("insertFrom source must be a typed table value or a DynamicTable");
-            var projs: [mapFields.len]Projection = undefined;
+            var projs: [mapFieldNames.len]Projection = undefined;
             var count: usize = 0;
             // Scoped mapping values (`insertFrom(Src, .{ .dst = .src })`)
             // resolve against the source table's own scope when typed.
-            inline for (mapFields) |mapField| {
+            inline for (mapFieldNames) |mapFieldName| {
                 const destSql: []const u8 = if (Columns == void)
-                    mapField.name
+                    mapFieldName
                 else
-                    destSqlFor(Columns, mapField.name) orelse return error.InvalidSql;
-                const mapValue = @field(mapping, mapField.name);
+                    destSqlFor(Columns, mapFieldName) orelse return error.InvalidSql;
+                const mapValue = @field(mapping, mapFieldName);
                 var proj: Projection = if (comptime !isDynamicSource and @import("table.zig").isTableValue(SourceT) and scopeMod.isScopedItem(@TypeOf(mapValue), @import("table.zig").rowTypeOfValue(SourceT)))
                     .{
                         .kind = .column,
@@ -1362,14 +1363,14 @@ pub fn Builder(comptime Row: type, comptime Columns: type, comptime mapped: bool
             if (comptime mutationMod.isAssignItem(RowType)) return self.insertAssigns(io, .{row}, conflict);
             validateRow(RowType);
             if (Columns == void) {
-                const fields = @typeInfo(RowType).@"struct".fields;
-                var names: [fields.len][]const u8 = undefined;
-                var vals: [fields.len]dslExpr.SetValue = undefined;
+                const fieldNames = @typeInfo(RowType).@"struct".field_names;
+                var names: [fieldNames.len][]const u8 = undefined;
+                var vals: [fieldNames.len]dslExpr.SetValue = undefined;
                 var count: usize = 0;
-                inline for (fields) |field| {
-                    if (comptime mutationMod.isExplicitDefault(@TypeOf(@field(row, field.name)))) continue;
-                    names[count] = field.name;
-                    vals[count] = .{ .literal = mutationMod.insertFieldOf(@field(row, field.name)) };
+                inline for (fieldNames) |fieldName| {
+                    if (comptime mutationMod.isExplicitDefault(@TypeOf(@field(row, fieldName)))) continue;
+                    names[count] = fieldName;
+                    vals[count] = .{ .literal = mutationMod.insertFieldOf(@field(row, fieldName)) };
                     count += 1;
                 }
                 if (count == 0) return error.InvalidSql;
@@ -1377,15 +1378,15 @@ pub fn Builder(comptime Row: type, comptime Columns: type, comptime mapped: bool
                 defer built.deinit();
                 return self.executeFn(self.connection, io, &built.stmt, &.{}, false);
             } else {
-                const colFields = @typeInfo(Columns).@"struct".fields;
-                var names: [colFields.len][]const u8 = undefined;
-                var vals: [colFields.len]dslExpr.SetValue = undefined;
+                const colInfo = @typeInfo(Columns).@"struct";
+                var names: [colInfo.field_names.len][]const u8 = undefined;
+                var vals: [colInfo.field_names.len]dslExpr.SetValue = undefined;
                 var count: usize = 0;
-                inline for (colFields) |colField| {
-                    if (@hasField(RowType, colField.name)) {
-                        if (comptime mutationMod.isExplicitDefault(@TypeOf(@field(row, colField.name)))) continue;
-                        names[count] = colField.type.dslName;
-                        vals[count] = .{ .literal = mutationMod.insertFieldOf(@field(row, colField.name)) };
+                inline for (colInfo.field_names, colInfo.field_types) |colFieldName, ColFieldType| {
+                    if (@hasField(RowType, colFieldName)) {
+                        if (comptime mutationMod.isExplicitDefault(@TypeOf(@field(row, colFieldName)))) continue;
+                        names[count] = ColFieldType.dslName;
+                        vals[count] = .{ .literal = mutationMod.insertFieldOf(@field(row, colFieldName)) };
                         count += 1;
                     }
                 }
@@ -1450,20 +1451,21 @@ pub fn Builder(comptime Row: type, comptime Columns: type, comptime mapped: bool
             }
             validateRow(RowType);
             if (Columns == void) {
-                inline for (@typeInfo(RowType).@"struct".fields) |field| {
-                    if (comptime mutationMod.isExplicitDefault(@TypeOf(@field(assignments, field.name)))) continue;
+                inline for (@typeInfo(RowType).@"struct".field_names) |fieldName| {
+                    if (comptime mutationMod.isExplicitDefault(@TypeOf(@field(assignments, fieldName)))) continue;
                     if (mutation.setCount >= mutation.setNames.len) return error.InvalidSql;
-                    mutation.setNames[mutation.setCount] = field.name;
-                    mutation.setValues[mutation.setCount] = setValueOf(@field(assignments, field.name));
+                    mutation.setNames[mutation.setCount] = fieldName;
+                    mutation.setValues[mutation.setCount] = setValueOf(@field(assignments, fieldName));
                     mutation.setCount += 1;
                 }
             } else {
-                inline for (@typeInfo(Columns).@"struct".fields) |colField| {
-                    if (@hasField(RowType, colField.name)) {
-                        if (comptime mutationMod.isExplicitDefault(@TypeOf(@field(assignments, colField.name)))) continue;
+                const colInfo = @typeInfo(Columns).@"struct";
+                inline for (colInfo.field_names, colInfo.field_types) |colFieldName, ColFieldType| {
+                    if (@hasField(RowType, colFieldName)) {
+                        if (comptime mutationMod.isExplicitDefault(@TypeOf(@field(assignments, colFieldName)))) continue;
                         if (mutation.setCount >= mutation.setNames.len) return error.InvalidSql;
-                        mutation.setNames[mutation.setCount] = colField.type.dslName;
-                        mutation.setValues[mutation.setCount] = setValueOf(@field(assignments, colField.name));
+                        mutation.setNames[mutation.setCount] = ColFieldType.dslName;
+                        mutation.setValues[mutation.setCount] = setValueOf(@field(assignments, colFieldName));
                         mutation.setCount += 1;
                     }
                 }
@@ -1888,8 +1890,8 @@ fn assignMappedValue(allocator: std.mem.Allocator, destination: anytype, value: 
 }
 
 fn freeMappedRow(comptime Row: type, allocator: std.mem.Allocator, row: *Row) void {
-    inline for (@typeInfo(Row).@"struct".fields) |field| {
-        freeMappedValue(allocator, @field(row.*, field.name));
+    inline for (@typeInfo(Row).@"struct".field_names) |fieldName| {
+        freeMappedValue(allocator, @field(row.*, fieldName));
     }
 }
 
@@ -1904,20 +1906,21 @@ fn mapResultRows(comptime Row: type, comptime Columns: type, allocator: std.mem.
         var destination: Row = undefined;
         var assigned: usize = 0;
         errdefer {
-            inline for (@typeInfo(Row).@"struct".fields, 0..) |field, fi| {
-                if (fi < assigned) freeMappedValue(allocator, @field(destination, field.name));
+            inline for (@typeInfo(Row).@"struct".field_names, 0..) |fieldName, fi| {
+                if (fi < assigned) freeMappedValue(allocator, @field(destination, fieldName));
             }
         }
         if (Columns == void) {
-            inline for (@typeInfo(Row).@"struct".fields, 0..) |field, fi| {
-                const index = findResultColumn(result.columns, field.name) orelse return error.UnknownColumn;
-                try assignMappedValue(allocator, &@field(destination, field.name), source[index]);
+            inline for (@typeInfo(Row).@"struct".field_names, 0..) |fieldName, fi| {
+                const index = findResultColumn(result.columns, fieldName) orelse return error.UnknownColumn;
+                try assignMappedValue(allocator, &@field(destination, fieldName), source[index]);
                 assigned = fi + 1;
             }
         } else {
-            inline for (@typeInfo(Columns).@"struct".fields, 0..) |colField, fi| {
-                const index = findResultColumn(result.columns, colField.type.dslName) orelse return error.UnknownColumn;
-                try assignMappedValue(allocator, &@field(destination, colField.name), source[index]);
+            const colInfo = @typeInfo(Columns).@"struct";
+            inline for (colInfo.field_names, colInfo.field_types, 0..) |colFieldName, ColFieldType, fi| {
+                const index = findResultColumn(result.columns, ColFieldType.dslName) orelse return error.UnknownColumn;
+                try assignMappedValue(allocator, &@field(destination, colFieldName), source[index]);
                 assigned = fi + 1;
             }
         }
@@ -2195,7 +2198,7 @@ test "select preserves projection order and AllColumns routing" {
     const all = starBase.selectAll();
     try std.testing.expect(all.allColumns);
     try std.testing.expectEqual(@as(usize, 0), all.projectionCount);
-    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(T.all()).Columns).@"struct".fields.len);
+    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(T.all()).Columns).@"struct".field_names.len);
 }
 
 test "scoped and explicit selects converge on one projection" {
