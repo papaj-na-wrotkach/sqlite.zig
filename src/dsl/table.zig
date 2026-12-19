@@ -3,7 +3,6 @@
 //! Everything is comptime-known borrowed names; no heap, no deinit.
 //! Misuse is a compile error.
 
-const reflectionCompat = @import("../compat.zig");
 const std = @import("std");
 const Column = @import("column.zig").Column;
 
@@ -90,9 +89,10 @@ pub fn table(comptime name: []const u8, comptime spec: anytype) TablePublic(name
 /// declares its own `all` column (collision rule).
 pub fn TablePublic(comptime name: []const u8, comptime spec: anytype, comptime opts: anytype) type {
     if (@TypeOf(spec) == type) {
-        const info = @typeInfo(spec);
-        if (info != .@"struct") @compileError("sqlite.table row must be a struct");
-        return TableTypeFor(name, spec, opts, reflectionCompat.fields(info.@"struct"), null);
+        return switch (@typeInfo(spec)) {
+            .@"struct" => |info| TableTypeFor(name, spec, opts, info.field_names, info.field_types, null),
+            else => @compileError("sqlite.table row must be a struct"),
+        };
     }
     return DescribedTypeFor(name, spec, opts);
 }
@@ -101,9 +101,10 @@ pub fn TablePublic(comptime name: []const u8, comptime spec: anytype, comptime o
 /// `spec` is either a row struct or a descriptor struct of `column()` values.
 pub fn tableWith(comptime name: []const u8, comptime spec: anytype, comptime opts: anytype) TablePublic(name, spec, opts) {
     if (@TypeOf(spec) == type) {
-        const info = @typeInfo(spec);
-        if (info != .@"struct") @compileError("sqlite.table row must be a struct");
-        return buildTable(name, spec, opts, reflectionCompat.fields(info.@"struct"), null);
+        return switch (@typeInfo(spec)) {
+            .@"struct" => |info| buildTable(name, spec, opts, info.field_names, info.field_types, null),
+            else => @compileError("sqlite.table row must be a struct"),
+        };
     }
     return buildDescribed(name, spec, opts);
 }
@@ -123,19 +124,15 @@ fn comptimeStringEq(comptime a: []const u8, comptime b: []const u8) bool {
     return true;
 }
 
-fn makeAttrs(comptime n: usize) *const [n]std.builtin.Type.Struct.FieldAttributes {
-    const A = @as([n]std.builtin.Type.Struct.FieldAttributes, @splat(.{}));
-    return &A;
-}
-
 fn TableTypeFor(
     comptime name: []const u8,
     comptime Row: type,
     comptime opts: anytype,
-    comptime rowFields: anytype,
+    comptime fieldNames: []const []const u8,
+    comptime fieldTypes: []const type,
     comptime mappings: anytype,
 ) type {
-    const N = rowFields.len;
+    const N = fieldNames.len;
     const hasUserAll = @hasField(Row, "all");
     const Total = N + metaCount + (if (hasUserAll) 0 else 1);
     comptime var names: [Total][:0]const u8 = undefined;
@@ -152,24 +149,24 @@ fn TableTypeFor(
     types[4] = []const u8;
     comptime var colNames: [N][:0]const u8 = undefined;
     comptime var colTypes: [N]type = undefined;
-    inline for (rowFields, 0..) |field, i| {
-        const buf = field.name ++ [_]u8{0};
-        names[metaCount + i] = buf[0..field.name.len :0];
-        types[metaCount + i] = Column(name, sqlNameFor(field.name, mappings), field.type);
+    inline for (fieldNames, fieldTypes, 0..) |fieldName, FieldType, i| {
+        const buf = fieldName ++ [_]u8{0};
+        names[metaCount + i] = buf[0..fieldName.len :0];
+        types[metaCount + i] = Column(name, sqlNameFor(fieldName, mappings), FieldType);
         colNames[i] = names[metaCount + i];
         colTypes[i] = types[metaCount + i];
     }
     if (!hasUserAll) {
         names[metaCount + N] = "all";
-        const ColsOnly = @Struct(.auto, null, &colNames, &colTypes, makeAttrs(N));
+        const ColsOnly = @Struct(.auto, null, &colNames, &colTypes, &@splat(.{}));
         types[metaCount + N] = *const fn () AllProjection(name, ColsOnly);
     }
-    return @Struct(.auto, null, &names, &types, makeAttrs(Total));
+    return @Struct(.auto, null, &names, &types, &@splat(.{}));
 }
 
 fn DescribedTypeFor(comptime tname: []const u8, comptime spec: anytype, comptime opts: anytype) type {
-    const fields = reflectionCompat.fields(@typeInfo(@TypeOf(spec)).@"struct");
-    const N = fields.len;
+    const fieldNames = @typeInfo(@TypeOf(spec)).@"struct".field_names;
+    const N = fieldNames.len;
     const hasUserAll = @hasField(@TypeOf(spec), "all");
     const Total = N + metaCount + (if (hasUserAll) 0 else 1);
     comptime var names: [Total][:0]const u8 = undefined;
@@ -186,10 +183,10 @@ fn DescribedTypeFor(comptime tname: []const u8, comptime spec: anytype, comptime
     types[4] = []const u8;
     comptime var colNames: [N][:0]const u8 = undefined;
     comptime var colTypes: [N]type = undefined;
-    inline for (fields, 0..) |field, i| {
-        const VT = @TypeOf(@field(spec, field.name));
-        const zbuf = field.name ++ [_]u8{0};
-        names[metaCount + i] = zbuf[0..field.name.len :0];
+    inline for (fieldNames, 0..) |fieldName, i| {
+        const VT = @TypeOf(@field(spec, fieldName));
+        const zbuf = fieldName ++ [_]u8{0};
+        names[metaCount + i] = zbuf[0..fieldName.len :0];
         types[metaCount + i] = Column(tname, VT.dslName, VT.fieldType);
         ftypes[i] = VT.fieldType;
         colNames[i] = names[metaCount + i];
@@ -197,30 +194,31 @@ fn DescribedTypeFor(comptime tname: []const u8, comptime spec: anytype, comptime
     }
     if (!hasUserAll) {
         names[metaCount + N] = "all";
-        const ColsOnly = @Struct(.auto, null, &colNames, &colTypes, makeAttrs(N));
+        const ColsOnly = @Struct(.auto, null, &colNames, &colTypes, &@splat(.{}));
         types[metaCount + N] = *const fn () AllProjection(tname, ColsOnly);
     }
     comptime var fnames: [N][:0]const u8 = undefined;
     inline for (0..N) |i| {
         fnames[i] = names[metaCount + i];
     }
-    const Row = @Struct(.auto, null, &fnames, &ftypes, makeAttrs(N));
+    const Row = @Struct(.auto, null, &fnames, &ftypes, &@splat(.{}));
     types[2] = RowHolder(Row);
-    return @Struct(.auto, null, &names, &types, makeAttrs(Total));
+    return @Struct(.auto, null, &names, &types, &@splat(.{}));
 }
 
 fn buildTable(
     comptime name: []const u8,
     comptime Row: type,
     comptime opts: anytype,
-    comptime rowFields: anytype,
+    comptime fieldNames: []const []const u8,
+    comptime fieldTypes: []const type,
     comptime mappings: anytype,
-) TableTypeFor(name, Row, opts, rowFields, mappings) {
-    const N = rowFields.len;
-    const T = TableTypeFor(name, Row, opts, rowFields, mappings);
+) TableTypeFor(name, Row, opts, fieldNames, fieldTypes, mappings) {
+    const N = fieldNames.len;
+    const T = TableTypeFor(name, Row, opts, fieldNames, fieldTypes, mappings);
     var sqls: [N][]const u8 = undefined;
-    inline for (rowFields, 0..) |field, i| {
-        sqls[i] = sqlNameFor(field.name, mappings);
+    inline for (fieldNames, 0..) |fieldName, i| {
+        sqls[i] = sqlNameFor(fieldName, mappings);
     }
     var v: T = undefined;
     v.tableName = name;
@@ -228,11 +226,12 @@ fn buildTable(
     v.rowType = .{};
     v.tableOptions = .{};
     v.tableAlias = "";
-    inline for (reflectionCompat.fields(@typeInfo(T).@"struct")) |field| {
-        if (comptime isColumnField(field.type)) {
-            @field(v, field.name) = .{};
-        } else if (comptime isAllOpFn(field.type)) {
-            @field(v, field.name) = allOpForType(field.type);
+    const info = @typeInfo(T).@"struct";
+    inline for (info.field_names, info.field_types) |fieldName, FieldType| {
+        if (comptime isColumnField(FieldType)) {
+            @field(v, fieldName) = .{};
+        } else if (comptime isAllOpFn(FieldType)) {
+            @field(v, fieldName) = allOpForType(FieldType);
         }
     }
     return v;
@@ -240,11 +239,11 @@ fn buildTable(
 
 fn buildDescribed(comptime tname: []const u8, comptime spec: anytype, comptime opts: anytype) DescribedTypeFor(tname, spec, opts) {
     const T = DescribedTypeFor(tname, spec, opts);
-    const fields = reflectionCompat.fields(@typeInfo(@TypeOf(spec)).@"struct");
-    const N = fields.len;
+    const fieldNames = @typeInfo(@TypeOf(spec)).@"struct".field_names;
+    const N = fieldNames.len;
     var sqls: [N][]const u8 = undefined;
-    inline for (fields, 0..) |field, i| {
-        sqls[i] = @TypeOf(@field(spec, field.name)).dslName;
+    inline for (fieldNames, 0..) |fieldName, i| {
+        sqls[i] = @TypeOf(@field(spec, fieldName)).dslName;
     }
     var v: T = undefined;
     v.tableName = tname;
@@ -252,11 +251,12 @@ fn buildDescribed(comptime tname: []const u8, comptime spec: anytype, comptime o
     v.rowType = .{};
     v.tableOptions = .{};
     v.tableAlias = "";
-    inline for (reflectionCompat.fields(@typeInfo(T).@"struct")) |field| {
-        if (comptime isColumnField(field.type)) {
-            @field(v, field.name) = .{};
-        } else if (comptime isAllOpFn(field.type)) {
-            @field(v, field.name) = allOpForType(field.type);
+    const info = @typeInfo(T).@"struct";
+    inline for (info.field_names, info.field_types) |fieldName, FieldType| {
+        if (comptime isColumnField(FieldType)) {
+            @field(v, fieldName) = .{};
+        } else if (comptime isAllOpFn(FieldType)) {
+            @field(v, fieldName) = allOpForType(FieldType);
         }
     }
     return v;
@@ -287,38 +287,24 @@ fn isMetaFieldName(comptime name: []const u8) bool {
 pub fn AliasedType(comptime T: type, comptime aliasName: []const u8) type {
     if (!isTableValue(T)) @compileError("aliased() takes a sqlite.table(...) value");
     if (aliasName.len == 0) @compileError("alias must not be empty");
-    const fields = reflectionCompat.fields(@typeInfo(T).@"struct");
-    comptime var names: [fields.len][:0]const u8 = undefined;
-    comptime var types: [fields.len]type = undefined;
-    comptime var allIndex: ?usize = null;
-    inline for (fields, 0..) |field, i| {
-        const buf = field.name ++ [_]u8{0};
-        names[i] = buf[0..field.name.len :0];
-        if (isMetaFieldName(field.name)) {
-            types[i] = field.type;
-        } else if (comptime isAllOpFn(field.type)) {
-            allIndex = i;
+    const info = @typeInfo(T).@"struct";
+    comptime var types: [info.field_names.len]type = undefined;
+    inline for (info.field_names, info.field_types, 0..) |fieldName, FieldType, i| {
+        if (isMetaFieldName(fieldName)) {
+            types[i] = FieldType;
+        } else if (comptime isAllOpFn(FieldType)) {
+            // The alias carries its own all-columns operation. Column fields
+            // sit between the metadata prefix and the trailing `all` operation
+            // (the same layout `columnsTypeOfValue` assumes); bundle the
+            // rebound columns so `u.all()` expands to the alias's references.
+            const n = @max(i, metaCount);
+            const ColsOnly = @Struct(.auto, null, info.field_names[metaCount..n], types[metaCount..n], &@splat(.{}));
+            types[i] = *const fn () AllProjection(aliasName, ColsOnly);
         } else {
-            types[i] = Column(aliasName, field.type.dslName, field.type.fieldType);
+            types[i] = Column(aliasName, FieldType.dslName, FieldType.fieldType);
         }
     }
-    if (allIndex) |ai| {
-        // The alias carries its own all-columns operation. Column fields
-        // sit between the metadata prefix and the trailing `all` operation
-        // (the same layout `columnsTypeOfValue` assumes); bundle the
-        // rebound columns so `u.all()` expands to the alias's references.
-        const first = metaCount;
-        const n = if (ai > first) ai - first else 0;
-        comptime var colNames: [n][:0]const u8 = undefined;
-        comptime var colTypes: [n]type = undefined;
-        inline for (0..n) |k| {
-            colNames[k] = names[first + k];
-            colTypes[k] = types[first + k];
-        }
-        const ColsOnly = @Struct(.auto, null, &colNames, &colTypes, makeAttrs(n));
-        types[ai] = *const fn () AllProjection(aliasName, ColsOnly);
-    }
-    return @Struct(.auto, null, &names, &types, makeAttrs(fields.len));
+    return @Struct(.auto, null, info.field_names, &types, &@splat(.{}));
 }
 
 /// Build the `all` operation value matching a specialized `all` field type
@@ -340,21 +326,20 @@ fn allOpForType(comptime Fn: type) Fn {
 pub fn aliased(tbl: anytype, comptime aliasName: []const u8) AliasedType(@TypeOf(tbl), aliasName) {
     const T = @TypeOf(tbl);
     const A = AliasedType(T, aliasName);
-    const AF = reflectionCompat.fields(@typeInfo(A).@"struct");
-    const TF = reflectionCompat.fields(@typeInfo(T).@"struct");
+    const aInfo = @typeInfo(A).@"struct";
     var v: A = undefined;
-    inline for (AF, 0..) |afield, i| {
-        if (comptime isMetaFieldName(afield.name)) {
-            if (comptime comptimeStringEq(afield.name, "tableAlias")) {
-                @field(v, afield.name) = aliasName;
+    inline for (aInfo.field_names, aInfo.field_types, @typeInfo(T).@"struct".field_names) |aFieldName, aFieldType, tFieldName| {
+        if (comptime isMetaFieldName(aFieldName)) {
+            if (comptime comptimeStringEq(aFieldName, "tableAlias")) {
+                @field(v, aFieldName) = aliasName;
             } else {
-                @field(v, afield.name) = @field(tbl, TF[i].name);
+                @field(v, aFieldName) = @field(tbl, tFieldName);
             }
-        } else if (comptime isAllOpFn(afield.type)) {
-            @field(v, afield.name) = allOpForType(afield.type);
+        } else if (comptime isAllOpFn(aFieldType)) {
+            @field(v, aFieldName) = allOpForType(aFieldType);
         } else {
             // Column fields rebound to the alias; default-constructed values.
-            @field(v, afield.name) = .{};
+            @field(v, aFieldName) = .{};
         }
     }
     return v;
@@ -367,41 +352,34 @@ pub fn tableNameOfValue(source: anytype) []const u8 {
 
 /// Row struct type carried by a table value type.
 pub fn rowTypeOfValue(comptime T: type) type {
-    return reflectionCompat.fields(@typeInfo(T).@"struct")[2].type.value;
+    return @typeInfo(T).@"struct".field_types[2].value;
 }
 
 /// Options-holder type carried by a table value type.
 pub fn tableOptionsField(comptime T: type) type {
-    return reflectionCompat.fields(@typeInfo(T).@"struct")[3].type;
+    return @typeInfo(T).@"struct".field_types[3];
 }
 
 fn hasTrailingAllOp(comptime T: type) bool {
-    const f = reflectionCompat.fields(@typeInfo(T).@"struct");
-    if (f.len <= metaCount) return false;
-    const last = f[f.len - 1];
-    return comptimeStringEq(last.name, "all") and isAllOpFn(last.type);
+    const info = @typeInfo(T).@"struct";
+    if (info.field_names.len <= metaCount) return false;
+    const lastName = info.field_names[info.field_names.len - 1];
+    const LastType = info.field_types[info.field_names.len - 1];
+    return comptimeStringEq(lastName, "all") and isAllOpFn(LastType);
 }
 
 /// Columns-only struct type of a table value (metadata + trailing `all` op
 /// stripped). Used by `query_builder` to map result columns positionally.
 pub fn columnsTypeOfValue(comptime T: type) type {
-    const f = reflectionCompat.fields(@typeInfo(T).@"struct");
-    const skip: usize = if (hasTrailingAllOp(T)) 1 else 0;
-    const n = f.len - metaCount - skip;
-    comptime var names: [n][:0]const u8 = undefined;
-    comptime var types: [n]type = undefined;
-    inline for (0..n) |i| {
-        names[i] = f[metaCount + i].name;
-        types[i] = f[metaCount + i].type;
-    }
-    return @Struct(.auto, null, &names, &types, makeAttrs(n));
+    const info = @typeInfo(T).@"struct";
+    const len = info.field_names.len - @intFromBool(hasTrailingAllOp(T));
+    return @Struct(.auto, null, info.field_names[metaCount..len], info.field_types[metaCount..len], &@splat(.{}));
 }
 
 /// Number of column fields in a table value type (excludes metadata/`all`).
 pub fn columnCount(comptime T: type) usize {
-    const f = reflectionCompat.fields(@typeInfo(T).@"struct");
-    const skip: usize = if (hasTrailingAllOp(T)) 1 else 0;
-    return f.len - metaCount - skip;
+    const len = @typeInfo(T).@"struct".field_names.len;
+    return len - metaCount - @intFromBool(hasTrailingAllOp(T));
 }
 
 test "typed table exposes columns directly" {
@@ -458,11 +436,11 @@ test "all() builds the all-columns operation on collision-free tables" {
     try std.testing.expect(isAllProjectionType(@TypeOf(u.all())));
     try std.testing.expectEqualStrings("u", @TypeOf(u.all()).qualifierName);
     // The marker's columns describe the source scope for expansion.
-    inline for (reflectionCompat.fields(@typeInfo(@TypeOf(u.all()).Columns).@"struct")) |f| {
-        try std.testing.expectEqualStrings("u", f.type.table);
+    inline for (@typeInfo(@TypeOf(u.all()).Columns).@"struct".field_types) |FieldType| {
+        try std.testing.expectEqualStrings("u", FieldType.table);
     }
-    inline for (reflectionCompat.fields(@typeInfo(@TypeOf(proj).Columns).@"struct")) |f| {
-        try std.testing.expectEqualStrings("users", f.type.table);
+    inline for (@typeInfo(@TypeOf(proj).Columns).@"struct".field_types) |FieldType| {
+        try std.testing.expectEqualStrings("users", FieldType.table);
     }
 }
 

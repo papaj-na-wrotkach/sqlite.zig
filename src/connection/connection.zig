@@ -1,5 +1,4 @@
 //! Engine facade: `Connection` runs SQL against file-backed schemas.
-const reflectionCompat = @import("../compat.zig");
 const std = @import("std");
 const DatabaseFile = @import("../storage/file.zig").DatabaseFile;
 const image = @import("../storage/image.zig");
@@ -692,18 +691,19 @@ pub const Connection = struct {
 
     fn createTypedTable(self: *Connection, comptime TableType: type, options: anytype) !void {
         const Row = TableType.rowType;
-        const rowFields = reflectionCompat.fields(@typeInfo(Row).@"struct");
-        const colFields = reflectionCompat.fields(@typeInfo(@TypeOf(TableType.columns)).@"struct");
-        if (rowFields.len != colFields.len) @compileError("table columns do not match row fields");
-        var definitions: [colFields.len]ast.ColumnDef = undefined;
-        inline for (colFields, 0..) |colField, index| {
-            const F = colField.type.fieldType;
-            if (F != rowFields[index].type) @compileError("table columns do not match row fields");
+        const rowTypes = @typeInfo(Row).@"struct".field_types;
+        const rowAttrs = @typeInfo(Row).@"struct".field_attrs;
+        const colTypes = @typeInfo(@TypeOf(TableType.columns)).@"struct".field_types;
+        if (rowTypes.len != colTypes.len) @compileError("table columns do not match row fields");
+        var definitions: [colTypes.len]ast.ColumnDef = undefined;
+        inline for (colTypes, rowTypes, rowAttrs, 0..) |ColType, RowType, rowAttr, index| {
+            const F = ColType.fieldType;
+            if (F != RowType) @compileError("table columns do not match row fields");
             definitions[index] = .{
-                .name = colField.type.dslName,
+                .name = ColType.dslName,
                 .typeName = keys.dslTypeName(F),
                 .notNull = @typeInfo(F) != .optional,
-                .defaultValue = keys.zigDefault(rowFields[index].type, rowFields[index].default_value_ptr),
+                .defaultValue = keys.zigDefault(RowType, rowAttr.default_value_ptr),
             };
         }
         var expected = keys.ExpectedKeys{};
@@ -753,16 +753,17 @@ pub const Connection = struct {
         const Cols = tableMod.columnsTypeOfValue(T);
         const tableOpts = tableMod.tableOptionsField(T).value;
         const tname: []const u8 = target.tableName;
-        const rowFields = reflectionCompat.fields(@typeInfo(Row).@"struct");
-        const colFields = reflectionCompat.fields(@typeInfo(Cols).@"struct");
-        var definitions: [colFields.len]ast.ColumnDef = undefined;
-        inline for (colFields, 0..) |colField, index| {
-            const F = colField.type.fieldType;
+        const rowTypes = @typeInfo(Row).@"struct".field_types;
+        const rowAttrs = @typeInfo(Row).@"struct".field_attrs;
+        const colTypes = @typeInfo(Cols).@"struct".field_types;
+        var definitions: [colTypes.len]ast.ColumnDef = undefined;
+        inline for (colTypes, rowTypes, rowAttrs, 0..) |ColType, RowType, rowAttr, index| {
+            const F = ColType.fieldType;
             definitions[index] = .{
-                .name = colField.type.dslName,
+                .name = ColType.dslName,
                 .typeName = keys.dslTypeName(F),
                 .notNull = @typeInfo(F) != .optional,
-                .defaultValue = keys.zigDefault(rowFields[index].type, rowFields[index].default_value_ptr),
+                .defaultValue = keys.zigDefault(RowType, rowAttr.default_value_ptr),
             };
         }
         var expected = keys.ExpectedKeys{};
@@ -1118,21 +1119,22 @@ pub const Connection = struct {
 
             pub fn validate(self: @This()) !void {
                 const t = self.connection.store.findConst(self.tableName) orelse return error.UnknownTable;
-                const rowFields = reflectionCompat.fields(@typeInfo(Row).@"struct");
-                const colFields = reflectionCompat.fields(@typeInfo(Cols).@"struct");
-                if (t.columns.len != colFields.len) return error.SchemaMismatch;
-                if (rowFields.len != colFields.len) return error.SchemaMismatch;
+                const rowTypes = @typeInfo(Row).@"struct".field_types;
+                const rowAttrs = @typeInfo(Row).@"struct".field_attrs;
+                const colTypes = @typeInfo(Cols).@"struct".field_types;
+                if (t.columns.len != colTypes.len) return error.SchemaMismatch;
+                if (rowTypes.len != colTypes.len) return error.SchemaMismatch;
                 var pkBuf: [16][]const u8 = undefined;
                 const pkCount = keys.actualPk(t, &pkBuf);
-                inline for (colFields, 0..) |colField, index| {
-                    const F = colField.type.fieldType;
-                    if (F != rowFields[index].type) return error.SchemaMismatch;
-                    const column = findSchemaColumn(t, colField.type.dslName) orelse return error.SchemaMismatch;
+                inline for (colTypes, rowTypes, rowAttrs) |ColType, RowType, rowAttr| {
+                    const F = ColType.fieldType;
+                    if (F != RowType) return error.SchemaMismatch;
+                    const column = findSchemaColumn(t, ColType.dslName) orelse return error.SchemaMismatch;
                     if (!keys.affinitiesCompatible(keys.dslTypeName(F), column.typeName)) return error.SchemaMismatch;
                     const expectNotNull = @typeInfo(F) != .optional;
-                    const pkMember = column.primaryKey or isNameIn(colField.type.dslName, pkBuf[0..pkCount]);
+                    const pkMember = column.primaryKey or isNameIn(ColType.dslName, pkBuf[0..pkCount]);
                     if (column.notNull != expectNotNull and !(expectNotNull and pkMember)) return error.SchemaMismatch;
-                    if (!keys.sameDefault(keys.zigDefault(rowFields[index].type, rowFields[index].default_value_ptr), column.defaultValue)) return error.SchemaMismatch;
+                    if (!keys.sameDefault(keys.zigDefault(RowType, rowAttr.default_value_ptr), column.defaultValue)) return error.SchemaMismatch;
                 }
                 var expected = keys.ExpectedKeys{};
                 const TO = @TypeOf(TableOpts);
